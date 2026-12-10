@@ -13,6 +13,7 @@ mod models;
 mod output;
 mod processing;
 mod routes;
+mod telemetry;
 
 pub use config::Config;
 pub use message_store::MessageStore;
@@ -45,6 +46,7 @@ async fn main() {
     );
 
     let messages = message_store::new();
+    let meter_provider = telemetry::init(messages.clone());
 
     message_store::spawn_eviction_task(
         messages.clone(),
@@ -62,7 +64,10 @@ async fn main() {
         .route("/healthz", get(health_check))
         .route("/alerts", post(routes::receive_alert))
         .route("/incidents", post(routes::receive_incident))
-        .route("/alert-with-incident", post(routes::receive_alert_with_incident))
+        .route(
+            "/alert-with-incident",
+            post(routes::receive_alert_with_incident),
+        )
         .route("/reminders", post(routes::receive_reminder))
         .with_state(state)
         .layer(CorsLayer::permissive());
@@ -74,9 +79,25 @@ async fn main() {
         .await
         .expect("Failed to bind to address");
 
-    axum::serve(listener, app).await.expect("Server error");
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+        .expect("Server error");
+
+    if let Some(p) = meter_provider {
+        let _ = p.shutdown();
+    }
 }
 
 async fn health_check() -> &'static str {
     "OK"
+}
+
+async fn shutdown_signal() {
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .expect("Failed to install SIGTERM handler");
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = term.recv() => {}
+    }
 }

@@ -1,0 +1,90 @@
+{{- if .Values.prometheusRule.enabled }}
+{{- $job := "notification-service" }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "notification-service.fullname" . }}
+  labels:
+    {{- include "notification-service.labels" . | nindent 4 }}
+    {{- toYaml .Values.prometheusRule.labels | nindent 4 }}
+spec:
+  groups:
+    - name: notification-service.delivery
+      rules:
+        # increase() misses the first sample of a new series, so also match series that did not exist 10m ago.
+        - alert: NotificationDeliveryFailing
+          expr: |-
+            sum by (kind, stream, reason) (
+              (increase(notification_service_delivery_failures_total{job="{{ $job }}"}[10m]) > 0)
+              or
+              (notification_service_delivery_failures_total{job="{{ $job }}"} unless notification_service_delivery_failures_total{job="{{ $job }}"} offset 10m)
+            ) > 0
+          labels:
+            severity: critical
+            namespace: {{ .Release.Namespace | quote }}
+            app_kubernetes_io_name: notification-service
+            {{- with .Values.prometheusRule.additionalLabels }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          annotations:
+            summary: 'Zulip delivery failing: {{`{{ $labels.kind }}`}} to stream {{`{{ $labels.stream }}`}} ({{`{{ $labels.reason }}`}})'
+            description: 'notification-service could not deliver {{`{{ $labels.kind }}`}} messages to the Zulip stream "{{`{{ $labels.stream }}`}}" in the last 10 minutes. Reason: {{`{{ $labels.reason }}`}}. Alerts for that stream are not reaching Zulip.'
+            runbook_url: {{ .Values.prometheusRule.runbookBaseUrl }}/NotificationDeliveryFailing.md
+        - alert: NotificationAlertsNotDelivered
+          expr: |-
+            sum(increase(notification_service_payloads_received_total{job="{{ $job }}", kind="alert"}[15m])) > 0
+            and
+            (sum(increase(notification_service_deliveries_total{job="{{ $job }}", kind="alert", result="success"}[15m])) or vector(0)) == 0
+          labels:
+            severity: critical
+            namespace: {{ .Release.Namespace | quote }}
+            app_kubernetes_io_name: notification-service
+            {{- with .Values.prometheusRule.additionalLabels }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          annotations:
+            summary: 'notification-service received alerts but delivered none to Zulip'
+            description: 'In the last 15 minutes notification-service accepted alerts from Keep but none was delivered to Zulip (all failed, or Zulip is enabled but not configured).'
+            runbook_url: {{ .Values.prometheusRule.runbookBaseUrl }}/NotificationAlertsNotDelivered.md
+        - alert: NotificationPayloadsRejected
+          expr: sum by (kind) (increase(notification_service_payloads_rejected_total{job="{{ $job }}"}[15m])) > 0
+          labels:
+            severity: warning
+            namespace: {{ .Release.Namespace | quote }}
+            app_kubernetes_io_name: notification-service
+            {{- with .Values.prometheusRule.additionalLabels }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          annotations:
+            summary: 'notification-service rejected {{`{{ $labels.kind }}`}} payloads (422)'
+            description: 'Keep sent {{`{{ $labels.kind }}`}} payloads with missing required fields; they were dropped and never notified.'
+            runbook_url: {{ .Values.prometheusRule.runbookBaseUrl }}/NotificationPayloadsRejected.md
+        - alert: NotificationZulipSlow
+          expr: |-
+            histogram_quantile(0.95, sum by (le) (rate(notification_service_zulip_request_duration_seconds_bucket{job="{{ $job }}"}[10m]))) > 5
+          for: 10m
+          labels:
+            severity: warning
+            namespace: {{ .Release.Namespace | quote }}
+            app_kubernetes_io_name: notification-service
+            {{- with .Values.prometheusRule.additionalLabels }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          annotations:
+            summary: 'Zulip API p95 latency above 5s'
+            description: 'The 95th percentile of Zulip API requests has been above 5 seconds for 10 minutes. Requests time out at zulip.requestTimeoutSecs.'
+            runbook_url: {{ .Values.prometheusRule.runbookBaseUrl }}/NotificationZulipSlow.md
+        - alert: NotificationServiceMetricsAbsent
+          expr: absent_over_time(notification_service_message_store_entries{job="{{ $job }}"}[10m])
+          labels:
+            severity: critical
+            namespace: {{ .Release.Namespace | quote }}
+            app_kubernetes_io_name: notification-service
+            {{- with .Values.prometheusRule.additionalLabels }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          annotations:
+            summary: 'notification-service is not reporting metrics'
+            description: 'No metrics from notification-service for 10 minutes: the pod is down, or it cannot reach the OTLP collector. Alerts may not be reaching Zulip.'
+            runbook_url: {{ .Values.prometheusRule.runbookBaseUrl }}/NotificationServiceMetricsAbsent.md
+{{- end }}

@@ -2,7 +2,13 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
-use crate::{config::Config, formatter, message_store::MessageStore, models::{AlertWithIncident, EnrichedAlert, Incident, Reminder}};
+use crate::{
+    config::Config,
+    formatter,
+    message_store::MessageStore,
+    models::{AlertWithIncident, EnrichedAlert, Incident, Reminder},
+    telemetry,
+};
 
 /// Send or update a Zulip message for the given enriched alert.
 ///
@@ -33,11 +39,12 @@ pub async fn send(alert: &EnrichedAlert, config: &Config, messages: &MessageStor
     // the store is exercised and dry-run logs reflect exactly what would happen.
     if config.zulip_enabled && !config.zulip_configured() {
         tracing::warn!("Zulip is enabled but not fully configured — skipping");
+        telemetry::delivery_skipped("alert");
         return;
     }
 
-    let stream      = config.stream_for_namespace(alert.alert.namespace.as_deref());
-    let topic       = config.zulip_topic();
+    let stream = config.stream_for_namespace(alert.alert.namespace.as_deref());
+    let topic = config.zulip_topic();
     let fingerprint = &alert.alert.fingerprint;
 
     // Read the stored message ID without holding the lock across await points.
@@ -57,15 +64,21 @@ pub async fn send(alert: &EnrichedAlert, config: &Config, messages: &MessageStor
     let client = build_client(config);
 
     if let Some(msg_id) = existing_id {
-        tracing::info!(stream, topic, msg_id, fingerprint, "Updating existing Zulip message");
+        tracing::info!(
+            stream,
+            topic,
+            msg_id,
+            fingerprint,
+            "Updating existing Zulip message"
+        );
 
-        if let Err(e) = patch_zulip_message(&client, config, msg_id, &markdown).await {
+        if let Err(e) = patch_tracked("alert", &client, config, stream, msg_id, &markdown).await {
             tracing::error!(error = %e, msg_id, fingerprint, "Failed to update Zulip message");
         }
     } else {
         tracing::info!(stream, topic, fingerprint, "Sending new Zulip message");
 
-        match post_zulip_message(&client, config, stream, &topic, &markdown).await {
+        match post_tracked("alert", &client, config, stream, &topic, &markdown).await {
             Ok(msg_id) => {
                 messages
                     .lock()
@@ -95,6 +108,7 @@ pub async fn send_incident(incident: &Incident, config: &Config) {
 
     if config.zulip_enabled && !config.zulip_configured() {
         tracing::warn!("Zulip is enabled but not fully configured — skipping");
+        telemetry::delivery_skipped("incident");
         return;
     }
 
@@ -105,9 +119,9 @@ pub async fn send_incident(incident: &Incident, config: &Config) {
 
     let client = build_client(config);
 
-    match post_zulip_message(&client, config, stream, &topic, &markdown).await {
+    match post_tracked("incident", &client, config, stream, &topic, &markdown).await {
         Ok(msg_id) => tracing::info!(msg_id, id = %incident.id, "Zulip incident topic created"),
-        Err(e)     => tracing::error!(error = %e, id = %incident.id, "Failed to post Zulip incident"),
+        Err(e) => tracing::error!(error = %e, id = %incident.id, "Failed to post Zulip incident"),
     }
 }
 
@@ -128,6 +142,7 @@ pub async fn send_alert_with_incident(awi: &AlertWithIncident, config: &Config) 
 
     if config.zulip_enabled && !config.zulip_configured() {
         tracing::warn!("Zulip is enabled but not fully configured — skipping");
+        telemetry::delivery_skipped("alert_with_incident");
         return;
     }
 
@@ -144,9 +159,22 @@ pub async fn send_alert_with_incident(awi: &AlertWithIncident, config: &Config) 
 
     let client = build_client(config);
 
-    match post_zulip_message(&client, config, stream, &topic, &markdown).await {
-        Ok(msg_id) => tracing::info!(msg_id, incident_id = %awi.incident_id, "Alert posted to incident topic"),
-        Err(e) => tracing::error!(error = %e, incident_id = %awi.incident_id, "Failed to post alert to incident topic"),
+    match post_tracked(
+        "alert_with_incident",
+        &client,
+        config,
+        stream,
+        &topic,
+        &markdown,
+    )
+    .await
+    {
+        Ok(msg_id) => {
+            tracing::info!(msg_id, incident_id = %awi.incident_id, "Alert posted to incident topic")
+        }
+        Err(e) => {
+            tracing::error!(error = %e, incident_id = %awi.incident_id, "Failed to post alert to incident topic")
+        }
     }
 }
 
@@ -167,6 +195,7 @@ pub async fn send_reminder(reminder: &Reminder, config: &Config) {
 
     if config.zulip_enabled && !config.zulip_configured() {
         tracing::warn!("Zulip is enabled but not fully configured — skipping");
+        telemetry::delivery_skipped("reminder");
         return;
     }
 
@@ -183,7 +212,7 @@ pub async fn send_reminder(reminder: &Reminder, config: &Config) {
 
     let client = build_client(config);
 
-    match post_zulip_message(&client, config, stream, topic, &markdown).await {
+    match post_tracked("reminder", &client, config, stream, topic, &markdown).await {
         Ok(msg_id) => tracing::info!(msg_id, "Zulip reminder posted"),
         Err(e) => tracing::error!(error = %e, "Failed to post Zulip reminder"),
     }
@@ -208,6 +237,48 @@ fn build_client(config: &Config) -> reqwest::Client {
 // Zulip API
 // ---------------------------------------------------------------------------
 
+/// [`post_zulip_message`] plus delivery metrics.
+async fn post_tracked(
+    kind: &'static str,
+    client: &reqwest::Client,
+    config: &Config,
+    stream: &str,
+    topic: &str,
+    content: &str,
+) -> Result<u64, String> {
+    let start = Instant::now();
+    let res = post_zulip_message(client, config, stream, topic, content).await;
+    telemetry::delivery(
+        kind,
+        "post",
+        stream,
+        start.elapsed(),
+        res.as_ref().err().map(String::as_str),
+    );
+    res
+}
+
+/// [`patch_zulip_message`] plus delivery metrics.
+async fn patch_tracked(
+    kind: &'static str,
+    client: &reqwest::Client,
+    config: &Config,
+    stream: &str,
+    msg_id: u64,
+    content: &str,
+) -> Result<(), String> {
+    let start = Instant::now();
+    let res = patch_zulip_message(client, config, msg_id, content).await;
+    telemetry::delivery(
+        kind,
+        "patch",
+        stream,
+        start.elapsed(),
+        res.as_ref().err().map(String::as_str),
+    );
+    res
+}
+
 /// Decoded subset of the Zulip `POST /api/v1/messages` response.
 #[derive(Deserialize)]
 struct ZulipSendResponse {
@@ -229,7 +300,11 @@ async fn post_zulip_message(
     content: &str,
 ) -> Result<u64, String> {
     if !config.zulip_enabled {
-        tracing::info!(stream, topic, "[DRY-RUN] POST Zulip message (ZULIP_ENABLED=false)");
+        tracing::info!(
+            stream,
+            topic,
+            "[DRY-RUN] POST Zulip message (ZULIP_ENABLED=false)"
+        );
         return Ok(0);
     }
 
@@ -249,9 +324,9 @@ async fn post_zulip_message(
         .post(&url)
         .basic_auth(&config.zulip_email, Some(&config.zulip_api_key))
         .form(&[
-            ("type",    "stream"),
-            ("to",      stream),
-            ("topic",   topic),
+            ("type", "stream"),
+            ("to", stream),
+            ("topic", topic),
             ("content", content),
         ])
         .send()
@@ -259,7 +334,7 @@ async fn post_zulip_message(
         .map_err(|e| format!("HTTP request failed: {e}"))?;
 
     let status = response.status();
-    let body   = response.text().await.unwrap_or_default();
+    let body = response.text().await.unwrap_or_default();
 
     if !status.is_success() {
         return Err(format!("Zulip API error {status}: {body}"));
@@ -287,7 +362,10 @@ async fn patch_zulip_message(
     content: &str,
 ) -> Result<(), String> {
     if !config.zulip_enabled {
-        tracing::info!(msg_id, "[DRY-RUN] PATCH Zulip message (ZULIP_ENABLED=false)");
+        tracing::info!(
+            msg_id,
+            "[DRY-RUN] PATCH Zulip message (ZULIP_ENABLED=false)"
+        );
         return Ok(());
     }
 
