@@ -202,3 +202,33 @@ rust:
   log: "info"
   # RUST_BACKTRACE sets the backtrace mode for the notification service. Defaults to "full".
   backtrace: "full"
+
+# OTLP metrics. When enabled the service pushes metrics to the collector over OTLP/HTTP and the pod gets the
+# label that the gitops network policies use to allow egress to the collector.
+otel:
+  enabled: false
+  # OTEL_EXPORTER_OTLP_ENDPOINT, e.g. http://opentelemetry-kube-stack-hoprnet-collector.opentelemetry.svc:4318
+  endpoint: ""
+  # OTEL_METRIC_EXPORT_INTERVAL in milliseconds.
+  metricExportIntervalMs: 15000
+  podLabels:
+    network-policy.hoprnet.org/opentelemetry: "enabled"
+  # Egress NetworkPolicy to the collector, created when otel.enabled and networkPolicy.enabled are true
+  # (namespaces with default-deny egress drop OTLP otherwise).
+  egress:
+    namespace: opentelemetry
+    podSelector:
+      app.kubernetes.io/component: opentelemetry-collector
+      app.kubernetes.io/instance: opentelemetry.opentelemetry-kube-stack-hoprnet
+    ports: [4317, 4318]
+
+# PrometheusRule with the delivery alerts. Needs the monitoring.coreos.com CRDs and requires otel.enabled.
+prometheusRule:
+  enabled: false
+  # Labels the Prometheus ruleSelector matches on.
+  labels:
+    prometheus_rule: "true"
+  # Base URL of the runbooks; the alert name and .md are appended.
+  runbookBaseUrl: "https://github.com/hoprnet/gitops/blob/master/operations/runbooks"
+  # Added to every alert, e.g. a different severity.
+  additionalLabels: {}

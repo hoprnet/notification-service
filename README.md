@@ -58,6 +58,23 @@ just helm-uninstall
 
 ---
 
+## Monitoring (OTLP)
+
+Metrics are pushed over OTLP/HTTP when `OTEL_EXPORTER_OTLP_ENDPOINT` is set (chart: `otel.enabled`, `otel.endpoint`). Without it the instruments are no-ops. `OTEL_METRIC_EXPORT_INTERVAL` sets the export interval.
+
+| Metric (Prometheus name) | Labels | Meaning |
+|---|---|---|
+| `notification_service_payloads_received_total` | kind, namespace, status | Payloads accepted by the API |
+| `notification_service_payloads_rejected_total` | kind | Payloads rejected with 422 |
+| `notification_service_deliveries_total` | kind, operation, result, stream | Zulip attempts; `result` is `success`, `failure` or `skipped` |
+| `notification_service_delivery_failures_total` | kind, stream, reason | Failed deliveries; `reason` is `stream_not_found`, `transport`, `api_error` or `other` |
+| `notification_service_zulip_request_duration_seconds` | operation, result | Zulip API latency histogram |
+| `notification_service_message_store_entries` | | Fingerprints tracked in memory (also the liveness signal) |
+
+`kind` is `alert`, `incident`, `alert_with_incident` or `reminder`.
+
+With `prometheusRule.enabled` the chart creates the alerts `NotificationDeliveryFailing`, `NotificationAlertsNotDelivered`, `NotificationPayloadsRejected`, `NotificationZulipSlow` and `NotificationServiceMetricsAbsent`. Runbooks: `operations/runbooks/` in hoprnet/gitops.
+
 ## License
 
 GPL-3.0

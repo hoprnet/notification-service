@@ -6,7 +6,10 @@ use axum::{
 };
 use serde_json::json;
 
-use crate::{models::{Alert, AlertWithIncident, Incident, Reminder}, output, processing, AppState};
+use crate::{
+    models::{Alert, AlertWithIncident, Incident, Reminder},
+    output, processing, telemetry, AppState,
+};
 
 /// `POST /incident` — receive a Keep incident payload, format it, and post a
 /// new Zulip topic.
@@ -30,6 +33,7 @@ pub async fn receive_incident(
                 payload = %payload,
                 "Rejected incident: missing required fields"
             );
+            telemetry::payload_rejected("incident");
             return (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 Json(json!({
@@ -48,6 +52,11 @@ pub async fn receive_incident(
         "Received incident"
     );
 
+    telemetry::payload_received(
+        "incident",
+        incident.namespace.as_deref(),
+        incident.status.as_deref().unwrap_or("n/a"),
+    );
     output::send_incident(&incident, &state.config).await;
 
     (
@@ -85,6 +94,7 @@ pub async fn receive_alert(
                 payload = %payload,
                 "Rejected alert: missing required fields"
             );
+            telemetry::payload_rejected("alert");
             return (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 Json(json!({
@@ -105,6 +115,11 @@ pub async fn receive_alert(
         "Received alert"
     );
 
+    telemetry::payload_received(
+        "alert",
+        alert.namespace.as_deref(),
+        &alert.status.to_string(),
+    );
     let enriched = processing::enrich(alert);
     output::send(&enriched, &state.config, &state.messages).await;
 
@@ -143,6 +158,7 @@ pub async fn receive_alert_with_incident(
                 payload = %payload,
                 "Rejected alert-with-incident: missing required fields"
             );
+            telemetry::payload_rejected("alert_with_incident");
             return (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 Json(json!({
@@ -161,6 +177,11 @@ pub async fn receive_alert_with_incident(
         "Received alert with linked incident"
     );
 
+    telemetry::payload_received(
+        "alert_with_incident",
+        awi.alert.namespace.as_deref(),
+        &awi.alert.status.to_string(),
+    );
     output::send_alert_with_incident(&awi, &state.config).await;
 
     (
@@ -195,11 +216,8 @@ pub async fn receive_reminder(
         "Received daily reminder"
     );
 
+    telemetry::payload_received("reminder", None, "n/a");
     output::send_reminder(&reminder, &state.config).await;
 
-    (
-        StatusCode::OK,
-        Json(json!({ "status": "processed" })),
-    )
-        .into_response()
+    (StatusCode::OK, Json(json!({ "status": "processed" }))).into_response()
 }
