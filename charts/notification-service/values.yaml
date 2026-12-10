@@ -213,6 +213,14 @@ otel:
   metricExportIntervalMs: 15000
   podLabels:
     network-policy.hoprnet.org/opentelemetry: "enabled"
+  # Egress NetworkPolicy to the collector, created when otel.enabled and networkPolicy.enabled are true
+  # (namespaces with default-deny egress drop OTLP otherwise).
+  egress:
+    namespace: opentelemetry
+    podSelector:
+      app.kubernetes.io/component: opentelemetry-collector
+      app.kubernetes.io/instance: opentelemetry.opentelemetry-kube-stack-hoprnet
+    ports: [4317, 4318]
 
 # PrometheusRule with the delivery alerts. Needs the monitoring.coreos.com CRDs and requires otel.enabled.
 prometheusRule:

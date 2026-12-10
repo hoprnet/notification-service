@@ -27,3 +27,31 @@ spec:
           port: {{ .Values.service.port }}
     {{- end }}
 {{- end }}
+{{- if and .Values.networkPolicy.enabled .Values.otel.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "notification-service.fullname" . }}-allow-otel-egress
+  annotations:
+    argocd.argoproj.io/sync-wave: "9"
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "notification-service.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.otel.egress.namespace }}
+          podSelector:
+            matchLabels:
+              {{- toYaml .Values.otel.egress.podSelector | nindent 14 }}
+      ports:
+        {{- range .Values.otel.egress.ports }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+{{- end }}
