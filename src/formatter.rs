@@ -185,7 +185,7 @@ pub fn incident_to_markdown(incident: &Incident, config: &Config) -> String {
     let status = incident
         .status
         .as_deref()
-        .map(|s| s.split('.').last().unwrap_or(s).to_lowercase())
+        .map(|s| s.split('.').next_back().unwrap_or(s).to_lowercase())
         .unwrap_or_else(|| "unknown".to_string());
 
     writeln!(out, "{} **{}**", severity_emoji(severity), incident.topic_name).unwrap();
